@@ -15,6 +15,9 @@ final readonly class InMemoryLearningCatalog implements LearningCatalogInterface
     /** @var list<LearningClue> */
     private array $clues;
 
+    /** @var array<string, list<LearningClue>> */
+    private array $cluesByAnswerKey;
+
     /** @param list<LearningClue> $clues */
     public function __construct(array $clues, private LearningClueEligibility $eligibility = new LearningClueEligibility())
     {
@@ -28,24 +31,44 @@ final readonly class InMemoryLearningCatalog implements LearningCatalogInterface
             }
             $unique[$clue->clueId->value] = $clue;
         }
-        $this->clues = array_values($unique);
+        $sorted = array_values($unique);
+        usort($sorted, self::compare(...));
+        $byAnswerKey = [];
+        foreach ($sorted as $clue) {
+            $byAnswerKey[$clue->answerKey->coreKey->value][] = $clue;
+        }
+        $this->clues = $sorted;
+        $this->cluesByAnswerKey = $byAnswerKey;
     }
 
     public function eligible(CoverageQuery $query, ?StableAnswerKey $answerKey = null): array
     {
-        $matches = array_values(array_filter(
-            $this->clues,
-            fn(LearningClue $clue): bool => ($answerKey === null || $clue->answerKey->coreKey->value === $answerKey->coreKey->value)
-                && $this->eligibility->allows($clue, $query),
-        ));
-        usort($matches, self::compare(...));
+        $source = $answerKey === null
+            ? $this->clues
+            : ($this->cluesByAnswerKey[$answerKey->coreKey->value] ?? []);
 
-        return \array_slice($matches, 0, $query->maximumResults);
+        $matches = [];
+        foreach ($source as $clue) {
+            if ($this->eligibility->allows($clue, $query)) {
+                $matches[] = $clue;
+                if (\count($matches) === $query->maximumResults) {
+                    break;
+                }
+            }
+        }
+
+        return $matches;
     }
 
     public function hasApprovedClue(StableAnswerKey $answerKey, CoverageQuery $query): bool
     {
-        return $this->eligible($query, $answerKey) !== [];
+        foreach ($this->cluesByAnswerKey[$answerKey->coreKey->value] ?? [] as $clue) {
+            if ($this->eligibility->allows($clue, $query)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function compare(LearningClue $left, LearningClue $right): int

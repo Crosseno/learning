@@ -9,13 +9,18 @@ use Crosseno\Learning\Exception\InvalidLearningValue;
 use Crosseno\Learning\Model\LanguagePair;
 use Crosseno\Lexicon\Exception\InvalidLexiconValue;
 use Crosseno\Lexicon\Language\LanguageCode;
+use Crosseno\Lexicon\Manifest\ArtifactMetadata;
 use Crosseno\Lexicon\Serialization\DuplicateJsonKeyGuard;
 
 final readonly class LearningPackManifest implements \JsonSerializable
 {
     public const SCHEMA = 'crosseno-learning-pack-manifest';
-    public const VERSION = 1;
+    public const VERSION = 2;
 
+    /** @var list<ArtifactMetadata> Empty only for legacy v1 metadata. */
+    public array $artifacts;
+
+    /** @param list<ArtifactMetadata> $artifacts */
     public function __construct(
         public string $packId,
         public string $dataVersion,
@@ -27,7 +32,16 @@ final readonly class LearningPackManifest implements \JsonSerializable
         public string $minimumLearningVersion,
         public int $recordCount,
         public CoverageCompatibility $answerPack,
+        array $artifacts = [],
     ) {
+        if ($artifacts !== []) {
+            usort($artifacts, static fn(ArtifactMetadata $a, ArtifactMetadata $b): int => strcmp($a->path, $b->path));
+            if (array_column($artifacts, 'path') !== ['coverage.json', 'learning.sqlite']
+                || array_any($artifacts, static fn(ArtifactMetadata $item): bool => $item->byteLength < 1)) {
+                throw new InvalidLearningValue('Expected exactly one non-empty coverage and learning artifact.');
+            }
+        }
+        $this->artifacts = $artifacts;
         foreach (['pack ID' => $packId, 'data version' => $dataVersion] as $label => $value) {
             if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/D', $value) !== 1) {
                 throw new InvalidLearningValue(ucfirst($label) . ' must be a portable identifier.');
@@ -51,7 +65,7 @@ final readonly class LearningPackManifest implements \JsonSerializable
     {
         return [
             'schema' => self::SCHEMA,
-            'version' => self::VERSION,
+            'version' => $this->artifacts === [] ? 1 : self::VERSION,
             'packId' => $this->packId,
             'dataVersion' => $this->dataVersion,
             'direction' => [
@@ -71,6 +85,7 @@ final readonly class LearningPackManifest implements \JsonSerializable
                 'tokenizationProfileId' => $this->answerPack->tokenizationProfileId,
                 'ordinalSpaceId' => $this->answerPack->ordinalSpaceId,
             ],
+            ...($this->artifacts === [] ? [] : ['artifacts' => $this->artifacts]),
         ];
     }
 
@@ -85,14 +100,30 @@ final readonly class LearningPackManifest implements \JsonSerializable
             throw new InvalidLearningValue('Learning-pack manifest exceeds its byte limit.');
         }
         try {
+            $raw = json_decode($json, false, 32, JSON_THROW_ON_ERROR);
             DuplicateJsonKeyGuard::assertNone($json);
-            $data = self::object(
-                json_decode($json, true, 32, JSON_THROW_ON_ERROR),
-                ['schema', 'version', 'packId', 'dataVersion', 'direction', 'cefrRubric', 'compatibility', 'recordCount', 'answerPack'],
-            );
-            if (($data['schema'] ?? null) !== self::SCHEMA || ($data['version'] ?? null) !== self::VERSION) {
+            $keys = ['schema', 'version', 'packId', 'dataVersion', 'direction', 'cefrRubric', 'compatibility', 'recordCount', 'answerPack'];
+            if (!$raw instanceof \stdClass || ($raw->schema ?? null) !== self::SCHEMA
+                || !\in_array($raw->version ?? null, [1, self::VERSION], true)) {
                 throw new InvalidLearningValue('Learning-pack manifest schema or version is unsupported.');
             }
+            $artifacts = [];
+            if ($raw->version === self::VERSION) {
+                $keys[] = 'artifacts';
+                $items = $raw->artifacts ?? null;
+                if (!\is_array($items) || !array_is_list($items) || \count($items) !== 2) {
+                    throw new InvalidLearningValue('Learning-pack artifact metadata is missing.');
+                }
+                foreach ($items as $item) {
+                    $fields = self::object($item, ['path', 'byteLength', 'sha256']);
+                    $artifacts[] = new ArtifactMetadata(
+                        self::string($fields, 'path'),
+                        self::integer($fields, 'byteLength'),
+                        self::string($fields, 'sha256'),
+                    );
+                }
+            }
+            $data = self::object($raw, $keys);
             $direction = self::object($data['direction'] ?? null, ['answerLanguage', 'clueLanguage']);
             $compatibility = self::object($data['compatibility'] ?? null, ['minimumCoreVersion', 'minimumLexiconVersion', 'minimumCluesVersion', 'minimumLearningVersion']);
             $answerPack = self::object($data['answerPack'] ?? null, ['stableKeyDigest', 'tokenizationProfileId', 'ordinalSpaceId']);
@@ -112,6 +143,7 @@ final readonly class LearningPackManifest implements \JsonSerializable
                     self::string($answerPack, 'tokenizationProfileId'),
                     self::string($answerPack, 'ordinalSpaceId'),
                 ),
+                $artifacts,
             );
         } catch (InvalidLexiconValue|\JsonException|\TypeError|\ValueError $exception) {
             throw new InvalidLearningValue('Learning-pack manifest contains invalid JSON data.', previous: $exception);
@@ -138,11 +170,11 @@ final readonly class LearningPackManifest implements \JsonSerializable
      */
     private static function object(mixed $value, array $keys): array
     {
-        if (!\is_array($value) || array_is_list($value)) {
+        if (!$value instanceof \stdClass) {
             throw new InvalidLearningValue('Learning-pack manifest field must be an object.');
         }
         $result = [];
-        foreach ($value as $key => $item) {
+        foreach (get_object_vars($value) as $key => $item) {
             if (!\is_string($key)) {
                 throw new InvalidLearningValue('Learning-pack manifest object keys must be strings.');
             }

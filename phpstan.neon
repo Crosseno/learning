@@ -3,5 +3,6 @@ parameters:
     treatPhpDocTypesAsCertain: false
     paths:
         - src
+        - tests
     tmpDir: .phpstan-cache
     reportUnmatchedIgnoredErrors: true

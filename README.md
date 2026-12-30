@@ -29,3 +29,9 @@ $eligibleClues = $learningPack->catalog()->eligible($query);
 
 The host supplies `$learningPack`, `$answerPack`, and the learner's
 `$proficiency`. The coverage query never loads clue text into generator search.
+
+## Exact-level decks and manifest v2
+
+`Contract\DeckCatalogInterface::deck` returns a bounded window of prompts with eligible answer cells and display text. Use `new DeckQuery(CefrLevel::B1, DeckMode::Contextual, 500)` for a single level. Mode, low ambiguity and answer eligibility apply before the first 500 clues in ID order. Leave seeded deduplication to the game. Existing `CoverageQuery` callers retain ceiling semantics and metadata-only access.
+
+Version 2 of `LearningPackManifest` adds the byte length and SHA-256 digest of `learning.sqlite` and `coverage.json`. The answer-set digest and ordinal-space identity remain separate. Version 1 is readable as legacy metadata with an empty artifact list. The runtime adapter `crosseno/learning-sqlite` requires v2. Rebuild the manifest from trusted publisher artifacts before loading an older pack.
